@@ -12,6 +12,7 @@ const BOOKING_ID = /^[0-9a-f]{6,12}$/i;
 // The server also accepts a test email; anything else shaped like one is
 // rejected there with a clear message.
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PDF_NAME = "devfest-kolkata-2026-workshop-certificate.pdf";
 
 // Same rainbow ring the other primary buttons on the site wear.
 const RING =
@@ -26,12 +27,17 @@ const CertificateSection = () => {
     const [status, setStatus] = useState("idle"); // idle | loading | error | done
     const [message, setMessage] = useState("");
     const [notAttended, setNotAttended] = useState(false); // popup
+    // The last PDF, kept for the "download didn't start" link. Freed when
+    // replaced or when the section unmounts.
+    const [pdfUrl, setPdfUrl] = useState(null);
 
     const valid = BOOKING_ID.test(bookingId.trim()) || EMAIL.test(bookingId.trim());
 
     useEffect(() => {
         if (open) inputRef.current?.focus();
     }, [open]);
+
+    useEffect(() => () => pdfUrl && URL.revokeObjectURL(pdfUrl), [pdfUrl]);
 
     // The popup owns the screen while it is up.
     useEffect(() => {
@@ -63,13 +69,16 @@ const CertificateSection = () => {
             if (res.ok) {
                 const blob = await res.blob();
                 const url = URL.createObjectURL(blob);
+                setPdfUrl(url);
+                // Best effort: in-app browsers (WhatsApp, Instagram, LinkedIn…)
+                // and some phones ignore this, so the "done" state also shows
+                // a link the attendee can tap themselves.
                 const link = document.createElement("a");
                 link.href = url;
-                link.download = "devfest-kolkata-2026-workshop-certificate.pdf";
+                link.download = PDF_NAME;
                 document.body.appendChild(link);
                 link.click();
                 link.remove();
-                setTimeout(() => URL.revokeObjectURL(url), 10_000);
                 setStatus("done");
                 toast.success("Your certificate is downloading 🎉");
                 return;
@@ -122,8 +131,8 @@ const CertificateSection = () => {
                         className="product_sans mx-auto mt-4 max-w-[640px] text-center text-[15px] md:mt-6 md:text-[17px] xl:text-[18px]"
                         style={{ fontWeight: 400, lineHeight: 1.5, color: "#5f6368" }}
                     >
-                        Certificates are for workshop attendees who checked in at the venue. Each attendee can
-                        generate it once.
+                        Certificates are for workshop attendees who checked in at the venue. You can download
+                        yours again any time with the same booking ID.
                     </motion.p>
 
                     <motion.div
@@ -195,6 +204,27 @@ const CertificateSection = () => {
                                 style={{ color: "#D93025", maxWidth: 520 }}
                             >
                                 {message}
+                            </p>
+                        )}
+
+                        {status === "done" && pdfUrl && (
+                            <p
+                                className="product_sans text-center text-[14px] md:text-[15px]"
+                                style={{ color: "#5f6368", lineHeight: 1.5, maxWidth: 520 }}
+                            >
+                                Download didn&rsquo;t start?{" "}
+                                <a
+                                    href={pdfUrl}
+                                    download={PDF_NAME}
+                                    target="_blank"
+                                    rel="noopener"
+                                    className="underline underline-offset-2"
+                                    style={{ color: "#1A73E8", fontWeight: 500 }}
+                                >
+                                    Tap here to save your certificate
+                                </a>
+                                . If you opened this page from WhatsApp, Instagram or LinkedIn, open it in Chrome or
+                                Safari instead.
                             </p>
                         )}
                     </motion.div>

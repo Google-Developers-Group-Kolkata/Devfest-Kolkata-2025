@@ -8,11 +8,10 @@ import workshops from "@/data/workshops.json";
 // Workshop completion certificate.
 //
 //   POST /api/certificate  { bookingId }
-//     200 application/pdf        the certificate (first and only time)
+//     200 application/pdf        the certificate; repeats re-send the same one
 //     400 invalid_booking_id
 //     404 no_workshop_ticket     no workshop ticket with that booking ID
 //     403 not_checked_in         has a workshop ticket, never checked in
-//     409 already_generated      this booking already got its certificate
 //     429                        too many attempts (middleware)
 //
 // Identity is the booking ID printed on the ticket (the holder's secret; an
@@ -54,8 +53,6 @@ const pdfResponse = (bytes) =>
     });
 
 const fail = (status, code, error) => NextResponse.json({ code, error }, { status });
-
-class AlreadyIssued extends Error {}
 
 export async function POST(request) {
     try {
@@ -106,44 +103,36 @@ export async function POST(request) {
             return fail(403, "not_checked_in", "You have to attend the workshop to get the certificate.");
         }
 
-        // 3. Once only. Checked up front so a repeat request costs one read,
-        //    and again inside the transaction below so two simultaneous
-        //    requests cannot both succeed.
+        // 3. One certificate per booking. The first request records it; every
+        //    later request re-sends that same record (same key, same name).
+        //    Refusing repeats locked people out: the PDF can be lost after the
+        //    record is written (an in-app browser that ignores the download,
+        //    a dropped connection, a file saved somewhere the attendee never
+        //    finds), and they then only ever saw "already generated".
+        //    The transaction keeps two simultaneous first requests from
+        //    minting two keys.
         const ref = db.collection(ISSUED).doc(bookingId);
-        if ((await ref.get()).exists) {
-            return fail(409, "already_generated", "Certificate already generated for this booking ID.");
-        }
-
-        // 4. Build the PDF before recording anything, so a rendering failure
-        //    never burns the attendee's one certificate.
-        const certKey = newKey();
-        const name = String(attended[F("Name")] ?? attended[F("Buyer Name")] ?? "").trim();
-        const pdf = await generateCertificatePdf({
-            name,
-            topics: workshops.topics,
-            certKey,
-            dateLabel: WORKSHOP_DATE,
+        const issued = await db.runTransaction(async (tx) => {
+            const existing = await tx.get(ref);
+            if (existing.exists) return existing.data();
+            const record = {
+                certKey: newKey(),
+                bookingId,
+                name: String(attended[F("Name")] || attended[F("Buyer Name")] || "").trim(),
+                topics: workshops.topics,
+            };
+            tx.create(ref, { ...record, issuedAt: admin.firestore.FieldValue.serverTimestamp() });
+            return record;
         });
 
-        // 5. Record it. `create` semantics: fails if the doc appeared meanwhile.
-        try {
-            await db.runTransaction(async (tx) => {
-                if ((await tx.get(ref)).exists) throw new AlreadyIssued();
-                tx.create(ref, {
-                    certKey,
-                    bookingId,
-                    name,
-                    topics: workshops.topics,
-                    issuedAt: admin.firestore.FieldValue.serverTimestamp(),
-                });
-            });
-        } catch (error) {
-            if (error instanceof AlreadyIssued) {
-                return fail(409, "already_generated", "Certificate already generated for this booking ID.");
-            }
-            throw error;
-        }
-
+        // 4. Render from the stored record, so a re-download matches the first
+        //    copy and the verify page. A render failure is safe to retry.
+        const pdf = await generateCertificatePdf({
+            name: issued.name,
+            topics: issued.topics ?? workshops.topics,
+            certKey: issued.certKey,
+            dateLabel: WORKSHOP_DATE,
+        });
         return pdfResponse(pdf);
     } catch (error) {
         console.error("certificate: failed:", error);
