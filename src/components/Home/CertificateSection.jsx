@@ -3,8 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { motion, useReducedMotion } from "framer-motion";
-import toast from "react-hot-toast";
-import { Award, Loader2, X } from "lucide-react";
+import { Award, Download, Loader2, X } from "lucide-react";
+import { renderPdfPreview } from "@/lib/pdfPreview";
 
 const EASE = [0.33, 0, 0.2, 1];
 // Konfhub booking IDs: 8 hex characters, printed on the ticket and its email.
@@ -27,9 +27,11 @@ const CertificateSection = () => {
     const [status, setStatus] = useState("idle"); // idle | loading | error | done
     const [message, setMessage] = useState("");
     const [notAttended, setNotAttended] = useState(false); // popup
-    // The last PDF, kept for the "download didn't start" link. Freed when
+    // The last certificate as object URLs: the PDF to download and its PNG
+    // preview (null when this browser couldn't render one). Freed when
     // replaced or when the section unmounts.
-    const [pdfUrl, setPdfUrl] = useState(null);
+    const [cert, setCert] = useState(null);
+    const [previewOpen, setPreviewOpen] = useState(false);
 
     const valid = BOOKING_ID.test(bookingId.trim()) || EMAIL.test(bookingId.trim());
 
@@ -37,20 +39,32 @@ const CertificateSection = () => {
         if (open) inputRef.current?.focus();
     }, [open]);
 
-    useEffect(() => () => pdfUrl && URL.revokeObjectURL(pdfUrl), [pdfUrl]);
+    useEffect(
+        () => () => {
+            if (!cert) return;
+            URL.revokeObjectURL(cert.pdfUrl);
+            if (cert.previewUrl) URL.revokeObjectURL(cert.previewUrl);
+        },
+        [cert]
+    );
 
-    // The popup owns the screen while it is up.
+    // A popup owns the screen while it is up.
+    const popupOpen = notAttended || previewOpen;
     useEffect(() => {
-        if (!notAttended) return;
+        if (!popupOpen) return;
         const prev = document.body.style.overflow;
         document.body.style.overflow = "hidden";
-        const onKey = (e) => e.key === "Escape" && setNotAttended(false);
+        const onKey = (e) => {
+            if (e.key !== "Escape") return;
+            setNotAttended(false);
+            setPreviewOpen(false);
+        };
         window.addEventListener("keydown", onKey);
         return () => {
             document.body.style.overflow = prev;
             window.removeEventListener("keydown", onKey);
         };
-    }, [notAttended]);
+    }, [popupOpen]);
 
     const getCertificate = async (e) => {
         e?.preventDefault();
@@ -67,20 +81,17 @@ const CertificateSection = () => {
             });
 
             if (res.ok) {
-                const blob = await res.blob();
-                const url = URL.createObjectURL(blob);
-                setPdfUrl(url);
-                // Best effort: in-app browsers (WhatsApp, Instagram, LinkedIn…)
-                // and some phones ignore this, so the "done" state also shows
-                // a link the attendee can tap themselves.
-                const link = document.createElement("a");
-                link.href = url;
-                link.download = PDF_NAME;
-                document.body.appendChild(link);
-                link.click();
-                link.remove();
+                const pdf = await res.blob();
+                // A failed preview still leaves the PDF downloadable.
+                let previewUrl = null;
+                try {
+                    previewUrl = URL.createObjectURL(await renderPdfPreview(pdf));
+                } catch (error) {
+                    console.error("certificate: preview failed", error);
+                }
+                setCert({ pdfUrl: URL.createObjectURL(pdf), previewUrl });
+                setPreviewOpen(true);
                 setStatus("done");
-                toast.success("Your certificate is downloading 🎉");
                 return;
             }
 
@@ -207,29 +218,93 @@ const CertificateSection = () => {
                             </p>
                         )}
 
-                        {status === "done" && pdfUrl && (
-                            <p
-                                className="product_sans text-center text-[14px] md:text-[15px]"
-                                style={{ color: "#5f6368", lineHeight: 1.5, maxWidth: 520 }}
+                        {status === "done" && cert && !previewOpen && (
+                            <button
+                                type="button"
+                                onClick={() => setPreviewOpen(true)}
+                                className="product_sans cursor-pointer text-[14px] underline underline-offset-2 md:text-[15px]"
+                                style={{ color: "#1A73E8", fontWeight: 500 }}
                             >
-                                Download didn&rsquo;t start?{" "}
-                                <a
-                                    href={pdfUrl}
-                                    download={PDF_NAME}
-                                    target="_blank"
-                                    rel="noopener"
-                                    className="underline underline-offset-2"
-                                    style={{ color: "#1A73E8", fontWeight: 500 }}
-                                >
-                                    Tap here to save your certificate
-                                </a>
-                                . If you opened this page from WhatsApp, Instagram or LinkedIn, open it in Chrome or
-                                Safari instead.
-                            </p>
+                                View your certificate
+                            </button>
                         )}
                     </motion.div>
                 </div>
             </section>
+
+            {previewOpen &&
+                cert &&
+                createPortal(
+                    <div
+                        className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6"
+                        style={{ background: "rgba(0,0,0,0.6)" }}
+                        onClick={() => setPreviewOpen(false)}
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby="cert-preview-title"
+                    >
+                        <div
+                            className="product_sans relative flex max-h-full w-full max-w-[920px] flex-col overflow-y-auto rounded-3xl bg-white p-4 sm:p-6"
+                            style={{ boxShadow: "0 24px 60px rgba(0,0,0,0.3)" }}
+                            onClick={(e) => e.stopPropagation()}
+                        >
+                            <div className="mb-3 flex items-center justify-between gap-3 sm:mb-4">
+                                <h3
+                                    id="cert-preview-title"
+                                    className="text-[18px] sm:text-[22px]"
+                                    style={{ fontWeight: 700, color: "#0b0b0b" }}
+                                >
+                                    Your certificate
+                                </h3>
+                                <button
+                                    type="button"
+                                    onClick={() => setPreviewOpen(false)}
+                                    aria-label="Close"
+                                    className="cursor-pointer rounded-full p-1.5 transition-colors hover:bg-black/5"
+                                >
+                                    <X size={18} />
+                                </button>
+                            </div>
+
+                            {cert.previewUrl ? (
+                                // eslint-disable-next-line @next/next/no-img-element -- a blob: URL, nothing for next/image to optimise
+                                <img
+                                    src={cert.previewUrl}
+                                    alt="Your DevFest Kolkata 2026 workshop certificate"
+                                    className="h-auto w-full rounded-xl"
+                                    style={{ border: "1px solid #dadce0", aspectRatio: "841.89 / 595.28" }}
+                                />
+                            ) : (
+                                <div
+                                    className="flex w-full items-center justify-center rounded-xl px-6 text-center text-[15px]"
+                                    style={{ aspectRatio: "841.89 / 595.28", background: "#f1f3f4", color: "#5f6368" }}
+                                >
+                                    The preview isn&rsquo;t available in this browser, but your certificate is ready to
+                                    download.
+                                </div>
+                            )}
+
+                            <div className="mt-4 flex flex-col items-stretch gap-3 sm:mt-5 sm:flex-row sm:items-center sm:justify-between">
+                                <p className="text-[13px] sm:text-[14px]" style={{ lineHeight: 1.5, color: "#5f6368" }}>
+                                    {cert.previewUrl
+                                        ? "Download not working? Long-press the certificate to save it as an image, or open this page in Chrome or Safari."
+                                        : "Download not working? Open this page in Chrome or Safari."}
+                                </p>
+                                <a
+                                    href={cert.pdfUrl}
+                                    download={PDF_NAME}
+                                    autoFocus
+                                    className="flex h-12 shrink-0 items-center justify-center gap-2 whitespace-nowrap px-7 text-[16px] transition-transform duration-200 hover:scale-[1.03] sm:h-11"
+                                    style={{ border: "3px solid transparent", borderRadius: "50px", background: RING, color: "#000000", fontWeight: 500 }}
+                                >
+                                    <Download size={17} aria-hidden="true" />
+                                    Download PDF
+                                </a>
+                            </div>
+                        </div>
+                    </div>,
+                    document.body
+                )}
 
             {notAttended &&
                 createPortal(
