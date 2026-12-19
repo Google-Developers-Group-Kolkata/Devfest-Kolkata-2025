@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { FieldPath } from "firebase-admin/firestore";
 import { admin, getDb } from "@/lib/adminDb";
 import { generateCertificatePdf } from "@/lib/certificate";
+import { tidyName } from "@/lib/tidyName";
 import workshops from "@/data/workshops.json";
 
 // Workshop completion certificate.
@@ -118,7 +119,7 @@ export async function POST(request) {
             const record = {
                 certKey: newKey(),
                 bookingId,
-                name: String(attended[F("Name")] || attended[F("Buyer Name")] || "").trim(),
+                name: tidyName(attended[F("Name")] || attended[F("Buyer Name")]),
                 topics: workshops.topics,
             };
             tx.create(ref, { ...record, issuedAt: admin.firestore.FieldValue.serverTimestamp() });
